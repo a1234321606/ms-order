@@ -1,9 +1,10 @@
 .venv
-__pycache__
-*.pyc
+**/__pycache__
+**/*.pyc
 .pytest_cache
 .coverage
 htmlcov
 tests
 Dockerfile
 .dockerignore
+data

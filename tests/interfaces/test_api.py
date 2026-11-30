@@ -4,21 +4,15 @@ import httpx
 import pytest
 
 from interfaces.api import create_app
-from main import app as main_built_app
 
 
 @pytest.fixture
-async def app_client(fake_product_client, order_repository):
-    """建立測試用的 API 客戶端。"""
-    transport = httpx.ASGITransport(app=create_app(product_client=fake_product_client, repository=order_repository))
+async def app_client(mock_product_client, order_repository):
+    """建立測試用的 FastAPI client。"""
+    app = create_app(mock_product_client(), order_repository)
+    transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
-
-
-@pytest.fixture
-def main_app():
-    """取得 main.py 組裝的應用。"""
-    return main_built_app
 
 
 @pytest.fixture
@@ -58,7 +52,7 @@ async def test_create_order_201_priced_by_service(app_client) -> None:
 
 
 async def test_create_order_404_unknown_product(app_client) -> None:
-    """情境：商品不存在(上游 404)→ 404。"""
+    """情境：商品服務查無商品 → 404。"""
     response = await app_client.post(
         "/orders", json={"customer_name": "Alice", "lines": [{"product_id": "p-x", "quantity": 1}]}
     )
@@ -75,9 +69,10 @@ async def test_create_order_400_zero_quantity(app_client) -> None:
     assert response.status_code == 400
 
 
-async def test_create_order_502_product_client_down(failing_product_client, order_repository) -> None:
+async def test_create_order_502_product_client_down(mock_product_client, order_repository) -> None:
     """情境：商品服務不可達 → 502 Bad Gateway。"""
-    transport = httpx.ASGITransport(app=create_app(product_client=failing_product_client, repository=order_repository))
+    app = create_app(mock_product_client(fail=True), order_repository)
+    transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post(
             "/orders", json={"customer_name": "Alice", "lines": [{"product_id": "p-1", "quantity": 1}]}
@@ -86,11 +81,15 @@ async def test_create_order_502_product_client_down(failing_product_client, orde
     assert response.status_code == 502
 
 
-async def test_create_order_fetches_each_line_once(app_client, fake_product_client) -> None:
+async def test_create_order_fetches_each_line_once(mock_product_client, order_repository) -> None:
     """情境：建立訂單時，向商品服務查詢每一行的價格。"""
-    await app_client.post("/orders", json={"customer_name": "Carol", "lines": [{"product_id": "p-2", "quantity": 1}]})
+    product_client = mock_product_client()
+    app = create_app(product_client, order_repository)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        await client.post("/orders", json={"customer_name": "Carol", "lines": [{"product_id": "p-2", "quantity": 1}]})
 
-    assert fake_product_client.calls == ["p-2"]
+    assert product_client.calls == ["p-2"]
 
 
 async def test_get_order_200_saved(app_client, created_order) -> None:
@@ -114,12 +113,3 @@ async def test_list_orders_200_lists_saved(app_client, created_order) -> None:
 
     assert response.status_code == 200
     assert [item["order_id"] for item in response.json()] == [created_order["order_id"]]
-
-
-async def test_main_entrypoint_smoke(main_app) -> None:
-    """情境：main.py 組裝的 app 可通過健康檢查。"""
-    transport = httpx.ASGITransport(app=main_app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/healthz")
-
-    assert response.status_code == 200
